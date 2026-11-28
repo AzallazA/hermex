@@ -1060,6 +1060,7 @@ struct HermesChatTranscript: Equatable {
         case "session.usage":
             if let usage = Self.contextWindow(payload["usage"]) { delegate?.hermesApplyUsage(usage) }
             delegate?.hermesApplyTokensPerSecond(Self.tokensPerSecond(payload))
+            HermesUsageProbe.record(Self.usageProbeSummary("session.usage", payload))
         case "session.info":
             applyInfo(payload)
         case "message.complete":
@@ -1144,6 +1145,7 @@ struct HermesChatTranscript: Equatable {
         completedFailed = ending == .failed
         if let usage = Self.contextWindow(payload["usage"]) { delegate?.hermesApplyUsage(usage) }
         delegate?.hermesApplyTokensPerSecond(Self.tokensPerSecond(payload))
+        HermesUsageProbe.record(Self.usageProbeSummary("message.complete", payload))
         // Only a receipt for the whole turn retires its streamed rows (`persisted_turn`, 0.21.5).
         let receipt = payload["persisted_turn"]
         if receipt["complete"].flag == true, let reply = receipt["final_assistant_row_id"].integer {
@@ -1838,6 +1840,18 @@ extension HermesChatTurnCoordinator: HermesConversationOwner {
             if let value = candidate.number, value.isFinite, value > 0 { return value }
         }
         return nil
+    }
+
+
+    /// A one-line shape of a usage frame: which keys it carries and whether the
+    /// speed figures are real. Temporary, for the diagnostics page.
+    static func usageProbeSummary(_ kind: String, _ payload: BotJSON) -> String {
+        let usage = payload["usage"]
+        let keys = usage.fields.map { $0.keys.sorted().joined(separator: ",") } ?? "nil"
+        func figure(_ value: BotJSON) -> String {
+            value.number.map { String(format: "%.1f", $0) } ?? "nil"
+        }
+        return "\(kind) keys=[\(keys)] tps=\(figure(usage["tokens_per_s"])) avg_tps=\(figure(usage["avg_tps"])) top=\(figure(payload["tokens_per_s"]))"
     }
 
 }
