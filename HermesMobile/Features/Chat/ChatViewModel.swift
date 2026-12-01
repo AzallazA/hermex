@@ -281,9 +281,10 @@ final class ChatViewModel {
     /// The Hermes host's own throughput reading for the running turn, from its
     /// `session.usage`. A webui stream measures its own; the host reports one.
     private var hermesLiveTokensPerSecond: Double?
-    /// The row this turn's speed was stamped on, and the figure. The host's settled
-    /// transcript carries no speed, so a rebuild has to put it back.
-    private var hermesTokensPerSecondStamp: (messageID: String, tokensPerSecond: Double)?
+    /// The last figure the host measured for this turn. The host's settled
+    /// transcript carries no speed and its rows need not carry a `messageId`, so a
+    /// rebuild puts this figure back on the newest assistant row while it is live.
+    private var hermesLastTurnTokensPerSecond: Double?
     private(set) var errorMessage: String?
     private(set) var sendErrorMessage: String? {
         didSet {
@@ -7975,7 +7976,7 @@ extension ChatViewModel: HermesChatTurnDelegate {
         archiveLiveActivityForNewTurn()
         streamingAssistantMessageID = nil
         hermesLiveTokensPerSecond = nil
-        hermesTokensPerSecondStamp = nil
+        hermesLastTurnTokensPerSecond = nil
         responseCompletionNeedsTranscriptRefresh = false
         if let prompt {
             messages.append(HermesChatTurnCoordinator.displayed(ChatMessage(
@@ -8013,10 +8014,11 @@ extension ChatViewModel: HermesChatTurnDelegate {
         messagesOffset = Self.hermesMessagesOffset(keeping: messages, at: messagesOffset, in: next)
         messages = next
         // The host's rows carry no speed, and this turn's figure would vanish with
-        // them: put it back on the row it was measured for.
-        if let stamp = hermesTokensPerSecondStamp,
-           let index = messages.firstIndex(where: { $0.messageId == stamp.messageID }) {
-            messages[index] = messages[index].withTurnTps(stamp.tokensPerSecond)
+        // them: put it back on the reply the turn just settled, which is the newest
+        // assistant row while this figure is live.
+        if let tokensPerSecond = hermesLastTurnTokensPerSecond,
+           let index = messages.lastIndex(where: { $0.role == "assistant" }) {
+            messages[index] = messages[index].withTurnTps(tokensPerSecond)
         }
         transcriptRevision &+= 1
         hasOlderMessages = transcript.hasOlder
@@ -8227,15 +8229,15 @@ extension ChatViewModel: HermesChatTurnDelegate {
     func hermesApplyTokensPerSecond(_ tokensPerSecond: Double?) {
         guard hermesLiveTokensPerSecond != tokensPerSecond else { return }
         hermesLiveTokensPerSecond = tokensPerSecond
+        hermesLastTurnTokensPerSecond = tokensPerSecond
         guard let tokensPerSecond else { return }
         // The host measures a turn as one figure and publishes it as the turn ends,
         // when the reply's row has already settled: the live header no longer reads
-        // it, so the row carries it as `turnTps`, the way a webui reply does.
-        guard let index = messages.lastIndex(where: { $0.role == "assistant" }),
-              let messageID = messages[index].messageId
-        else { return }
+        // it, so the row carries it as `turnTps`, the way a webui reply does. Host
+        // rows need not carry a `messageId`, so the row is found by role, newest
+        // first, rather than by an id that may not exist.
+        guard let index = messages.lastIndex(where: { $0.role == "assistant" }) else { return }
         messages[index] = messages[index].withTurnTps(tokensPerSecond)
-        hermesTokensPerSecondStamp = (messageID, tokensPerSecond)
     }
 
     func hermesApplyModel(_ model: String) {
