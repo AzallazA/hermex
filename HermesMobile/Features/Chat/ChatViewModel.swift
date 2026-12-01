@@ -285,6 +285,14 @@ final class ChatViewModel {
     /// transcript carries no speed and its rows need not carry a `messageId`, so a
     /// rebuild puts this figure back on the newest assistant row while it is live.
     private var hermesLastTurnTokensPerSecond: Double?
+    /// The session's cumulative counters, latest usage frame.
+    private var hermesUsageCounters: (output: Int, reasoning: Int) = (0, 0)
+    /// The counters when this turn began, for its own delta.
+    private var hermesTurnBaseCounters: (output: Int, reasoning: Int)?
+    /// Time the turn spent actually generating: gaps between consecutive streamed
+    /// deltas, ignoring long pauses (a tool round-trip is not generation time).
+    private var hermesStreamingTime: TimeInterval = 0
+    private var hermesLastDeltaAt: Date?
     private(set) var errorMessage: String?
     private(set) var sendErrorMessage: String? {
         didSet {
@@ -6764,6 +6772,7 @@ final class ChatViewModel {
     @discardableResult
     private func appendReasoning(_ text: String) -> Bool {
         guard !text.isEmpty else { return false }
+        if hermesTurn != nil { noteHermesTurnDelta() }
 
         // As with assistant tokens, normal streams do not need replay matching.
         // Avoid joining all pending reasoning text unless this is a reconnect
@@ -7005,6 +7014,7 @@ final class ChatViewModel {
     @discardableResult
     private func appendAssistantToken(_ token: String) -> Bool {
         guard !token.isEmpty else { return false }
+        if hermesTurn != nil { noteHermesTurnDelta() }
 
         // Normal streams cannot contain replayed content, so constructing the
         // full flushed + pending transcript before appending every token is
@@ -7977,6 +7987,9 @@ extension ChatViewModel: HermesChatTurnDelegate {
         streamingAssistantMessageID = nil
         hermesLiveTokensPerSecond = nil
         hermesLastTurnTokensPerSecond = nil
+        hermesTurnBaseCounters = hermesUsageCounters
+        hermesStreamingTime = 0
+        hermesLastDeltaAt = nil
         responseCompletionNeedsTranscriptRefresh = false
         if let prompt {
             messages.append(HermesChatTurnCoordinator.displayed(ChatMessage(
@@ -8226,7 +8239,41 @@ extension ChatViewModel: HermesChatTurnDelegate {
         contextWindowSnapshot = usage
     }
 
-    func hermesApplyTokensPerSecond(_ tokensPerSecond: Double?) {
+    func hermesNoteUsageCounters(output: Int?, reasoning: Int?) {
+        hermesUsageCounters = (output ?? hermesUsageCounters.output,
+                               reasoning ?? hermesUsageCounters.reasoning)
+    }
+
+    /// One streamed delta (answer or reasoning) of a Hermes turn: the interval since
+    /// the previous one is generation time when it is short, and a pause (a tool
+    /// call, a wait) when it is not.
+    private func noteHermesTurnDelta() {
+        let now = Date()
+        if let last = hermesLastDeltaAt {
+            let gap = now.timeIntervalSince(last)
+            if gap > 0, gap <= Self.hermesGenerationGapLimit { hermesStreamingTime += gap }
+        }
+        hermesLastDeltaAt = now
+    }
+
+    /// Gaps longer than this are not generation: a tool round-trip, an approval, or
+    /// the host doing anything but emitting tokens.
+    private static let hermesGenerationGapLimit: TimeInterval = 2
+
+    /// What this turn generated over the time it spent generating: the provider's own
+    /// counters, not its rolling ten-call average, and excluding prefill and pauses.
+    private func measuredHermesTokensPerSecond() -> Double? {
+        guard let base = hermesTurnBaseCounters else { return nil }
+        let generated = (hermesUsageCounters.output - base.output) + (hermesUsageCounters.reasoning - base.reasoning)
+        guard generated > 0, hermesStreamingTime > 0 else { return nil }
+        return Double(generated) / hermesStreamingTime
+    }
+
+    func hermesApplyTokensPerSecond(_ hostTokensPerSecond: Double?) {
+        // The host's own figure is a ten-call rolling average of output over total API
+        // wall time, prefill included: it reads far below what the model actually
+        // streamed. This turn's measured rate wins when there is one.
+        let tokensPerSecond = measuredHermesTokensPerSecond() ?? hostTokensPerSecond
         guard hermesLiveTokensPerSecond != tokensPerSecond else { return }
         hermesLiveTokensPerSecond = tokensPerSecond
         hermesLastTurnTokensPerSecond = tokensPerSecond

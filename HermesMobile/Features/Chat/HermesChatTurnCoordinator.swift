@@ -31,6 +31,9 @@ import SwiftData
     /// turn's usage block. Nil when it has no reading yet, so the chat hides the
     /// figure rather than estimating one.
     func hermesApplyTokensPerSecond(_ tokensPerSecond: Double?)
+    /// The session's cumulative counters from a usage frame, so the chat can price a
+    /// turn from what the host actually generated rather than its rolling average.
+    func hermesNoteUsageCounters(output: Int?, reasoning: Int?)
     /// The model `session.info` reports: the Profile's default unless the host says otherwise.
     func hermesApplyModel(_ model: String)
     /// Why the session cannot attach, or nil once it has.
@@ -1060,6 +1063,8 @@ struct HermesChatTranscript: Equatable {
         case "session.usage":
             if let usage = Self.contextWindow(payload["usage"]) { delegate?.hermesApplyUsage(usage) }
             delegate?.hermesApplyTokensPerSecond(Self.tokensPerSecond(payload))
+            delegate?.hermesNoteUsageCounters(output: payload["usage"]["output"].integer,
+                                              reasoning: payload["usage"]["reasoning"].integer)
             HermesUsageProbe.record(Self.usageProbeSummary("session.usage", payload))
         case "session.info":
             applyInfo(payload)
@@ -1145,6 +1150,8 @@ struct HermesChatTranscript: Equatable {
         completedFailed = ending == .failed
         if let usage = Self.contextWindow(payload["usage"]) { delegate?.hermesApplyUsage(usage) }
         delegate?.hermesApplyTokensPerSecond(Self.tokensPerSecond(payload))
+        delegate?.hermesNoteUsageCounters(output: payload["usage"]["output"].integer,
+                                          reasoning: payload["usage"]["reasoning"].integer)
         HermesUsageProbe.record(Self.usageProbeSummary("message.complete", payload))
         // Only a receipt for the whole turn retires its streamed rows (`persisted_turn`, 0.21.5).
         let receipt = payload["persisted_turn"]
