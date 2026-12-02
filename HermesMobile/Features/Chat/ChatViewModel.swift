@@ -289,10 +289,13 @@ final class ChatViewModel {
     private var hermesUsageCounters: (output: Int, reasoning: Int) = (0, 0)
     /// The counters when this turn began, for its own delta.
     private var hermesTurnBaseCounters: (output: Int, reasoning: Int)?
-    /// Time the turn spent actually generating: gaps between consecutive streamed
+    /// Time the turn spent streaming its **answer**: gaps between consecutive answer
     /// deltas, ignoring long pauses (a tool round-trip is not generation time).
-    private var hermesStreamingTime: TimeInterval = 0
-    private var hermesLastDeltaAt: Date?
+    /// Reasoning is timed by the host and is not always streamed as deltas, so
+    /// counting its tokens here would price them against a window that never saw them.
+    private var hermesAnswerStreamingTime: TimeInterval = 0
+    private var hermesAnswerDeltaCount = 0
+    private var hermesLastAnswerDeltaAt: Date?
     private(set) var errorMessage: String?
     private(set) var sendErrorMessage: String? {
         didSet {
@@ -6772,7 +6775,7 @@ final class ChatViewModel {
     @discardableResult
     private func appendReasoning(_ text: String) -> Bool {
         guard !text.isEmpty else { return false }
-        if hermesTurn != nil { noteHermesTurnDelta() }
+        if hermesTurn != nil { noteHermesAnswerDelta() }
 
         // As with assistant tokens, normal streams do not need replay matching.
         // Avoid joining all pending reasoning text unless this is a reconnect
@@ -7014,7 +7017,6 @@ final class ChatViewModel {
     @discardableResult
     private func appendAssistantToken(_ token: String) -> Bool {
         guard !token.isEmpty else { return false }
-        if hermesTurn != nil { noteHermesTurnDelta() }
 
         // Normal streams cannot contain replayed content, so constructing the
         // full flushed + pending transcript before appending every token is
@@ -7988,8 +7990,9 @@ extension ChatViewModel: HermesChatTurnDelegate {
         hermesLiveTokensPerSecond = nil
         hermesLastTurnTokensPerSecond = nil
         hermesTurnBaseCounters = hermesUsageCounters
-        hermesStreamingTime = 0
-        hermesLastDeltaAt = nil
+        hermesAnswerStreamingTime = 0
+        hermesAnswerDeltaCount = 0
+        hermesLastAnswerDeltaAt = nil
         responseCompletionNeedsTranscriptRefresh = false
         if let prompt {
             messages.append(HermesChatTurnCoordinator.displayed(ChatMessage(
@@ -8244,16 +8247,17 @@ extension ChatViewModel: HermesChatTurnDelegate {
                                reasoning ?? hermesUsageCounters.reasoning)
     }
 
-    /// One streamed delta (answer or reasoning) of a Hermes turn: the interval since
-    /// the previous one is generation time when it is short, and a pause (a tool
-    /// call, a wait) when it is not.
-    private func noteHermesTurnDelta() {
+    /// One streamed answer delta of a Hermes turn: the interval since the previous one
+    /// is generation time when it is short, and a pause (a tool call, a wait) when it
+    /// is not.
+    private func noteHermesAnswerDelta() {
         let now = Date()
-        if let last = hermesLastDeltaAt {
+        if let last = hermesLastAnswerDeltaAt {
             let gap = now.timeIntervalSince(last)
-            if gap > 0, gap <= Self.hermesGenerationGapLimit { hermesStreamingTime += gap }
+            if gap > 0, gap <= Self.hermesGenerationGapLimit { hermesAnswerStreamingTime += gap }
         }
-        hermesLastDeltaAt = now
+        hermesLastAnswerDeltaAt = now
+        hermesAnswerDeltaCount += 1
     }
 
     /// Gaps longer than this are not generation: a tool round-trip, an approval, or
@@ -8264,9 +8268,13 @@ extension ChatViewModel: HermesChatTurnDelegate {
     /// counters, not its rolling ten-call average, and excluding prefill and pauses.
     private func measuredHermesTokensPerSecond() -> Double? {
         guard let base = hermesTurnBaseCounters else { return nil }
-        let generated = (hermesUsageCounters.output - base.output) + (hermesUsageCounters.reasoning - base.reasoning)
-        guard generated > 0, hermesStreamingTime > 0 else { return nil }
-        return Double(generated) / hermesStreamingTime
+        // Answer tokens only: reasoning is priced by the host and is not always
+        // delivered as timed deltas, so counting it here reads absurd rates.
+        let generated = hermesUsageCounters.output - base.output
+        // Two deltas are a coincidence, not a rate: three intervals and a fifth of a
+        // second is the least that can be called a measurement.
+        guard generated > 0, hermesAnswerDeltaCount >= 3, hermesAnswerStreamingTime >= 0.2 else { return nil }
+        return Double(generated) / hermesAnswerStreamingTime
     }
 
     func hermesApplyTokensPerSecond(_ hostTokensPerSecond: Double?) {
