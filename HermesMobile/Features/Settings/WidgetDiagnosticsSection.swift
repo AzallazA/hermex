@@ -30,11 +30,6 @@ struct WidgetDiagnosticsSection: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             Divider()
             Text("Push diagnostics (temporary)\nBundle id at runtime: \(info.runtimeBundleID)\nProfile aps-environment: \(info.profileAPSEnvironment)\nProfile entitlements: \(info.profileEntitlementKeys)")
-            Divider()
-            Text("Last usage frame\n\(HermesUsageProbe.last)")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -98,17 +93,3 @@ struct WidgetDiagnosticsSection: View {
     }
 }
 
-/// What the last usage frame actually carried, so a missing Response Speed can be
-/// answered from the device instead of guessed at. Writes the parity checks, nothing
-/// else: no identifiers beyond the frame's own keys, no content.
-enum HermesUsageProbe {
-    static let key = "hermesUsageProbe.last"
-
-    static func record(_ summary: String) {
-        UserDefaults(suiteName: RecentChatsSnapshotStore.appGroupIdentifier)?.set(summary, forKey: key)
-    }
-
-    static var last: String {
-        UserDefaults(suiteName: RecentChatsSnapshotStore.appGroupIdentifier)?.string(forKey: key) ?? "none"
-    }
-}
